@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Miguel Lanches • Impressão</title>
+<style>
+body{font:16px system-ui;background:#f4f4f5;color:#18181b;margin:0;padding:20px}
+main{max-width:560px;margin:25px auto;background:white;padding:22px;border-radius:16px;box-shadow:0 4px 22px #0001}
+h1{font-size:22px;margin-top:0}label{display:block;margin:16px 0 7px;font-weight:600}
+input,button{font:inherit;width:100%;padding:13px;border-radius:9px;box-sizing:border-box}
+input{border:1px solid #ccc}button{border:0;background:#171717;color:white;font-weight:700;margin-top:15px}
+small,#status{color:#52525b}#status{margin-top:14px;white-space:pre-wrap}
+</style>
+</head>
+<body><main>
+<h1>Miguel Lanches — Impressão Wi-Fi</h1>
+<p>Selecione uma foto ou PDF. O celular servidor precisa estar ligado à impressora USB e na mesma rede Wi-Fi.</p>
+<label for="server">Endereço do celular servidor</label>
+<input id="server" value="http://192.168.0.102:8631" placeholder="http://IP:8631">
+<label for="key">Chave (se configurada no aplicativo)</label>
+<input id="key" placeholder="Deixe em branco se não houver chave">
+<label for="file">Foto ou PDF</label>
+<input id="file" type="file" accept="image/*,application/pdf">
+<button id="send">Enviar para imprimir</button>
+<div id="status">Aguardando arquivo.</div>
+<small>Observação: a impressão depende de impressora ESC/POS compatível. PDFs com várias páginas são enviados página por página.</small>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+const $=id=>document.getElementById(id), status=t=>$('status').textContent=t;
+function raster(canvas){
+ const ctx=canvas.getContext('2d'), w=canvas.width, h=canvas.height, data=ctx.getImageData(0,0,w,h).data;
+ const width=Math.min(384,w), scale=width/w, height=Math.max(1,Math.floor(h*scale));
+ const c=document.createElement('canvas'); c.width=width;c.height=height;
+ const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,width,height);x.drawImage(canvas,0,0,width,height);
+ const d=x.getImageData(0,0,width,height).data, bytes=[0x1b,0x40,0x1d,0x76,0x30,0, width&255,(width>>8)&255,height&255,(height>>8)&255];
+ for(let y=0;y<height;y++) for(let bx=0;bx<Math.ceil(width/8);bx++){
+  let b=0;for(let bit=0;bit<8;bit++){let px=bx*8+bit;if(px<width){let i=(y*width+px)*4;let gray=(d[i]*299+d[i+1]*587+d[i+2]*114)/1000;if(gray<160)b|=(0x80>>bit)}}bytes.push(b);
+ }
+ bytes.push(10,10,10,0x1d,0x56,0);return new Uint8Array(bytes);
+}
+async function fileToCommands(file){
+ const canvases=[];
+ if(file.type==='application/pdf'){
+  const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;
+  for(let n=1;n<=pdf.numPages;n++){const page=await pdf.getPage(n),v=page.getViewport({scale:1.5});const c=document.createElement('canvas');c.width=Math.floor(v.width);c.height=Math.floor(v.height);await page.render({canvasContext:c.getContext('2d'),viewport:v}).promise;canvases.push(c)}
+ }else{
+  const url=URL.createObjectURL(file);const img=new Image();await new Promise((res,rej)=>{img.onload=res;img.onerror=rej;img.src=url});
+  const c=document.createElement('canvas');const scale=Math.min(1,384/img.width);c.width=Math.max(1,Math.floor(img.width*scale));c.height=Math.max(1,Math.floor(img.height*scale));c.getContext('2d').drawImage(img,0,0,c.width,c.height);canvases.push(c);URL.revokeObjectURL(url);
+ }
+ return canvases.map(raster);
+}
+$('send').onclick=async()=>{
+ const f=$('file').files[0];if(!f){status('Escolha uma foto ou PDF primeiro.');return}
+ let base=$('server').value.trim().replace(/\/$/,'');if(!/^https?:\/\//i.test(base)){status('Informe o endereço completo, começando com http://');return}
+ $('send').disabled=true;status('Preparando arquivo…');
+ try{
+  const jobs=await fileToCommands(f);
+  for(let i=0;i<jobs.length;i++){
+   status(`Enviando página ${i+1} de ${jobs.length}…`);
+   const headers={'Content-Type':'application/octet-stream'};if($('key').value.trim())headers['X-API-Key']=$('key').value.trim();
+   const r=await fetch(base+'/print',{method:'POST',headers,body:jobs[i]});
+   if(!r.ok)throw new Error(await r.text()||('HTTP '+r.status));
+  }
+  status('Enviado! Confira a impressão.');
+ }catch(e){status('Falha: '+e.message+'. Confira IP, porta, Wi-Fi e se o aplicativo servidor está aberto.')}
+ finally{$('send').disabled=false}
+};
+</script></body></html>
